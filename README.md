@@ -1,5 +1,7 @@
 # Sistema de Control de Actividades POA (Google Apps Script)
 
+EN PROCESO DE DESARROLLO....
+
 Este repositorio contiene una base funcional para gestionar actividades POA por coordinación en Google Sheets + Apps Script.
 
 ## Qué hace
