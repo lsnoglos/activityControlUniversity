@@ -1,820 +1,159 @@
-const SHEETS = {
-  ACTIVIDADES: 'ActividadesPOA',
-  COORDINADORES: 'Coordinadores',
-  REGISTROS: 'Registros',
-  LISTAS: 'Listas'
+// Apps Script adapter. Existing legacy sheets are never rewritten.
+const DB = {
+  users:['Control_Usuarios',['correo','nombre','coordinacion','rol','activo']],
+  lists:['Control_Listas',['tipo','valor']],
+  poa:['Control_POA',['id','anio','area','codigo','indicador','lineaBase','meta','objetivo','estrategia','codigoEN','codigoENAplicado','actividad','trimestres','verificacion','responsableInstitucional','activo']],
+  monthly:['Control_Mensual',['id','solicitud','anio','mes','semanas','poaId','codigo','indicador','meta','codigoEN','codigoENAplicado','actividadPOA','titulo','area','responsable','apoyos','conocimiento','fechaTentativa','orden','observaciones','creadoPor','creado','estado']],
+  agenda:['Control_Agenda',['id','solicitud','anio','mes','semana','mensualId','poaId','codigo','indicador','meta','codigoEN','codigoENAplicado','actividadPOA','titulo','area','responsable','apoyos','conocimiento','origen','motivoAdicional','fecha','descripcion','tipo','protagonistas','eje','observaciones','creadoPor','creado','estado']],
+  execution:['Control_Registros',['id','agendaId','anio','mes','semana','fecha','titulo','origen','codigo','indicador','area','responsable','apoyos','conocimiento','tipo','protagonistas','eje','horaInicio','horaFin','lugar','objetivo','resultados',...Array.from({length:7},(_,i)=>['m'+i,'v'+i]).flat(),'mujeres','varones','total','registradoPor','actualizado','estado','carpetaUrl','documentoUrl','pdfUrl']],
+  evidence:['Control_Evidencias',['id','solicitud','agendaId','tipo','nombre','mime','fileId','url','subidoPor','fecha']],
+  audit:['Control_Historial',['fecha','correo','accion','id','detalle']]
 };
-
-const DRIVE_ROOT_FOLDER_ID = 'REEMPLAZAR_CON_FOLDER_ID_PRINCIPAL';
-const DRIVE_ROOT_FOLDER_NAME_PREFIX = 'EVIDENCIAS POA';
-const INSTITUTIONAL_BLUE = '#1F4E78';
-const AREAS = [
-  'Ingeniería Civil',
-  'CCEEyJJ',
-  'Investigación',
-  'Posgrado y EC',
-  'BE - Proy. Social',
-  'Biblioteca',
-  'Supervisión Metodológica',
-  'Dirección Académica',
-  'Comunicación Institucional',
-  'Recursos Humanos',
-  'Registro Académico',
-  'Ingeniería Agronómica',
-  'Diseño Gráfico y Arq',
-  'Gestión de Calidad',
-  'TIC'
-];
-
-const HEADERS = {
-  ACTIVIDADES: [
-    'anio',
-    'actividadId',
-    'coordinacion',
-    'actividad',
-    'indicadorPoa',
-    'ejeEne',
-    'areasInvolucradas',
-    'otrasAreas',
-    'cuatrimestre'
-  ],
-  COORDINADORES: ['coordinacion', 'correo', 'nombre', 'activo'],
-  REGISTROS: [
-    'timestampRegistro',
-    'registroId',
-    'actividadId',
-    'coordinacion',
-    'correo',
-    'coordinadorNombre',
-    'estado',
-    'fechaActividad',
-    'horaInicio',
-    'horaFin',
-    'mes',
-    'semanaMes',
-    'alumnosHombres',
-    'alumnasMujeres',
-    'docentesHombres',
-    'docentesMujeres',
-    'administrativosHombres',
-    'administrativasMujeres',
-    'tipoActividad',
-    'objetivoActividad',
-    'carrerasInvolucradas',
-    'areasApoyo',
-    'tipoProtagonista',
-    'actividadNombre',
-    'indicadorPoa',
-    'urlsEvidencias',
-    'documentoUrl',
-    'pdfUrl'
-  ]
-};
-
-function doGet() {
-  const template = HtmlService.createTemplateFromFile('Index');
-  return template
-    .evaluate()
-    .setTitle('Control de Actividades POA')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-}
-
-function include(filename) {
-  return HtmlService.createHtmlOutputFromFile(filename).getContent();
-}
-
-function initializeSheets() {
-  const ss = SpreadsheetApp.getActive();
-  ensureSheetWithHeaders_(ss, SHEETS.ACTIVIDADES, HEADERS.ACTIVIDADES);
-  ensureSheetWithHeaders_(ss, SHEETS.COORDINADORES, HEADERS.COORDINADORES);
-  ensureSheetWithHeaders_(ss, SHEETS.REGISTROS, HEADERS.REGISTROS);
-  ensureSheetWithHeaders_(ss, SHEETS.LISTAS, ['tipoActividad', 'tipoProtagonista', 'indicadorPoa', 'indicadorEstrategia', 'carreras', 'areaConocimiento']);
-}
-
-function getInitialData(cuatrimestreSolicitado) {
-  const userEmail = Session.getActiveUser().getEmail();
-  const coordinador = getCoordinatorByEmail_(userEmail);
-  if (!coordinador) {
-    return {
-      authorized: false,
-      userEmail,
-      message: `El correo ${userEmail} no tiene acceso.`
-    };
-  }
-
-  const cuatrimestreActual = getCurrentQuarter_();
-  const cuatrimestreSeleccionado = normalizeQuarter_(cuatrimestreSolicitado, cuatrimestreActual);
-  const actividadesVisibles = getVisibleActivities_(coordinador.coordinacion, cuatrimestreSeleccionado);
-  const actividadesPropias = actividadesVisibles.filter(
-    (a) => a.esPropietario === true
-  );
-  const registros = getRecordsByCoordination_(coordinador.coordinacion);
-  const actividadIdsCompletadas = new Set(
-    registros.filter((r) => r.estado === 'Finalizada').map((r) => r.actividadId)
-  );
-
-  const actividadesCompletadas = actividadesPropias.filter((a) =>
-    actividadIdsCompletadas.has(a.actividadId)
-  );
-  const actividadesPendientes = actividadesPropias.filter(
-    (a) => !actividadIdsCompletadas.has(a.actividadId)
-  );
-
-  const markCompletion = (activity) => ({
-    ...activity,
-    estaFinalizada: actividadIdsCompletadas.has(activity.actividadId)
+function doGet(){return HtmlService.createTemplateFromFile('Index').evaluate().setTitle('Control de Actividades | UCC').addMetaTag('viewport','width=device-width, initial-scale=1');}
+function include_(name){return HtmlService.createHtmlOutputFromFile(name).getContent();}
+function props_(){return PropertiesService.getScriptProperties();}
+function spreadsheet_(){const id=props_().getProperty('CONTROL_SPREADSHEET_ID');check_(id,'El administrador debe inicializar la hoja de control.');return SpreadsheetApp.openById(id);}
+function sheet_(key){const s=spreadsheet_().getSheetByName(DB[key][0]);check_(s,'Falta '+DB[key][0]+'. Ejecute setupControl_ desde el editor.');return s;}
+function read_(key){const s=sheet_(key), headers=DB[key][1];check_(s.getRange(1,1,1,headers.length).getDisplayValues()[0].every((v,i)=>v===headers[i]),'Las cabeceras de '+DB[key][0]+' no coinciden.');if(s.getLastRow()<2)return[];return s.getRange(2,1,s.getLastRow()-1,headers.length).getDisplayValues().map((r,i)=>({...Object.fromEntries(headers.map((h,j)=>[h,r[j]])),_row:i+2})).filter(r=>str_(r[headers[0]]));}
+function write_(key,obj,row){const s=sheet_(key),h=DB[key][1];const at=row||s.getLastRow()+1;const range=s.getRange(at,1,1,h.length);range.setNumberFormats([h.map(k=>COUNT_KEYS.includes(k)||['mujeres','varones','total','anio','mes','semana'].includes(k)?'0':'@')]);range.setValues([h.map(k=>safeCell_(obj[k]==null?'':obj[k]))]);}
+function cleanRow_(r){const {_row,...obj}=r;return obj;}
+function lock_(fn){const lock=LockService.getScriptLock();lock.waitLock(30000);try{const result=fn();SpreadsheetApp.flush();return result;}finally{lock.releaseLock();}}
+function now_(){return Utilities.formatDate(new Date(),'America/Managua',"yyyy-MM-dd'T'HH:mm:ss");}
+function id_(prefix){return prefix+'-'+Utilities.getUuid();}
+function audit_(u,action,id,detail=''){write_('audit',{fecha:now_(),correo:u.correo,accion:action,id,detalle:detail});}
+// Run ONLY from the bound Apps Script editor; functions ending in _ are not RPC endpoints.
+// Set CONTROL_ADMIN_EMAIL in Script Properties first. Optional CONTROL_EVIDENCE_ROOT_ID.
+function setupControl_(){
+  const ss=SpreadsheetApp.getActiveSpreadsheet();check_(ss,'Abra Apps Script desde la hoja de cálculo institucional.');
+  const admin=email_(props_().getProperty('CONTROL_ADMIN_EMAIL'));check_(validEmail_(admin),'Configure CONTROL_ADMIN_EMAIL en Propiedades del script.');
+  props_().setProperty('CONTROL_SPREADSHEET_ID',ss.getId());
+  Object.values(DB).forEach(([name,headers])=>{
+    let sh=ss.getSheetByName(name);if(!sh)sh=ss.insertSheet(name);
+    if(sh.getMaxColumns()<headers.length)sh.insertColumnsAfter(sh.getMaxColumns(),headers.length-sh.getMaxColumns());
+    if(sh.getLastRow()===0){sh.getRange(1,1,1,headers.length).setValues([headers]).setFontWeight('bold').setBackground('#194e59').setFontColor('#ffffff');sh.setFrozenRows(1);sh.setColumnWidths(1,headers.length,150);}
+    else check_(sh.getRange(1,1,1,headers.length).getDisplayValues()[0].every((v,i)=>v===headers[i]),'No se sobrescribirá '+name+': las cabeceras difieren.');
   });
-
-  return {
-    authorized: true,
-    userEmail,
-    coordinacion: coordinador.coordinacion,
-    coordinadorNombre: coordinador.nombre || '',
-    cuatrimestreActual,
-    cuatrimestreSeleccionado,
-    actividadesPendientes: actividadesPendientes.map(markCompletion),
-    actividadesCompletadas: actividadesCompletadas.map(markCompletion),
-    actividadesParticipante: actividadesVisibles.filter(
-      (a) => a.esPropietario === false
-    ).map(markCompletion),
-    actividadesVisibles: actividadesVisibles.map(markCompletion),
-    listas: getListsDictionary_(),
-    areas: AREAS
-  };
+  if(!read_('users').some(u=>email_(u.correo)===admin))write_('users',{correo:admin,nombre:'Administrador institucional',coordinacion:'Gestión de Calidad',rol:'admin',activo:'true'});
+  if(!read_('lists').length){const data=Object.entries(DEFAULT_CATALOGS).flatMap(([tipo,values])=>values.map(v=>[tipo,v]));sheet_('lists').getRange(2,1,data.length,2).setValues(data);}
+  // Copy legacy active coordinators only, never grant admin to them automatically.
+  const legacy=ss.getSheetByName('Coordinadores');
+  if(legacy&&legacy.getLastRow()>1){const data=legacy.getDataRange().getDisplayValues();const heads=data.shift(), known=new Set(read_('users').map(u=>email_(u.correo)));data.forEach(row=>{const get=k=>row[heads.indexOf(k)]||'';const correo=email_(get('correo'));if(validEmail_(correo)&&!known.has(correo)&&activeUser_({activo:get('activo')})){write_('users',{correo,nombre:get('nombre'),coordinacion:get('coordinacion'),rol:'coordinador',activo:'true'});known.add(correo);}});}
 }
-
-function registrarActividad(payload) {
-  validatePayload_(payload);
-
-  const userEmail = Session.getActiveUser().getEmail();
-  const coordinador = getCoordinatorByEmail_(userEmail);
-  if (!coordinador) {
-    throw new Error('No autorizado para registrar actividades.');
+function context_(){const correo=email_(Session.getActiveUser().getEmail());check_(validEmail_(correo),'No se pudo identificar tu cuenta institucional. Accede con tu cuenta de Workspace.');
+  const users=read_('users').filter(activeUser_).map(cleanRow_);const user=users.find(u=>email_(u.correo)===correo);check_(user,'Tu cuenta no está autorizada. Solicita acceso a Gestión de Calidad.');user.correo=correo;return {user,users};}
+function catalogs_(users){const result={};Object.keys(DEFAULT_CATALOGS).forEach(k=>result[k]=[]);read_('lists').forEach(r=>{if(result[r.tipo]&&r.valor)result[r.tipo].push(r.valor);});result.area=unique_(result.area.concat(users.map(u=>u.coordinacion).filter(Boolean)));Object.keys(result).forEach(k=>result[k]=unique_(result[k]));return result;}
+function getControlState(year){
+  const {user,users}=context_();year=Number(year);const calendar=calendar_(year), catalogs=catalogs_(users);
+  const poa=read_('poa').filter(r=>Number(r.anio)===year&&activeUser_(r)).map(cleanRow_);
+  const monthly=read_('monthly').filter(r=>Number(r.anio)===year&&canSee_(user,r)).map(cleanRow_);
+  const agenda=read_('agenda').filter(r=>Number(r.anio)===year&&canSee_(user,r)).map(cleanRow_);
+  const ids=new Set(agenda.map(r=>r.id));
+  const execution=read_('execution').filter(r=>ids.has(r.agendaId)).map(cleanRow_);
+  const evidence=read_('evidence').filter(r=>ids.has(r.agendaId)).map(cleanRow_);
+  // Visible users serve only as responsibility choices, not as authorization tokens.
+  return {user,users:users.map(({correo,nombre,coordinacion})=>({correo,nombre,coordinacion})),catalogs,calendar,poa,monthly,agenda,execution,evidence,driveConfigured:!!props_().getProperty('CONTROL_EVIDENCE_ROOT_ID')};
+}
+function requestId_(p){return required_(p.solicitud,'Identificador de solicitud',100);}
+function getPoa_(id,year){const poa=read_('poa').find(r=>r.id===id&&Number(r.anio)===Number(year)&&activeUser_(r));check_(poa,'Selecciona una actividad vigente del catálogo POA.');return poa;}
+function validArea_(p,c,cat){const area=isAdmin_(c.user)?required_(p.area,'Área'):c.user.coordinacion;check_(cat.area.includes(area),'Área no válida.');return area;}
+function ownershipFields_(p,c,cat,area){
+  const responsable=email_(required_(p.responsable,'Responsable'));check_(c.users.some(u=>email_(u.correo)===responsable&&norm_(u.coordinacion)===norm_(area)),'Selecciona un responsable activo de la coordinación.');
+  const apoyos=validateOptions_(p.apoyos,cat.area,'Áreas de apoyo',false).filter(a=>norm_(a)!==norm_(area));
+  const conocimiento=validateOptions_([p.conocimiento],cat.conocimiento,'Área de conocimiento',true)[0];return {area,responsable,apoyos:apoyos.join('|'),conocimiento};
+}
+function previewPoaImport(p){const c=context_();check_(isAdmin_(c.user),'Solo administración puede importar el POA.');const cat=catalogs_(c.users),area=validArea_(p,c,cat);calendar_(p.anio);return parsePoa_(p.text,p.anio,area);}
+function importPoa(p){return lock_(()=>{const c=context_();check_(isAdmin_(c.user),'Solo administración puede importar el POA.');const area=validArea_(p,c,catalogs_(c.users));calendar_(p.anio);const parsed=parsePoa_(p.text,p.anio,area);check_(!parsed.errors.length,parsed.errors.join('\n'));const existing=new Map(read_('poa').map(r=>[r.id,r]));let added=0,updated=0;parsed.items.forEach(item=>{const old=existing.get(item.id);write_('poa',{...old,...item},old&&old._row);old?updated++:added++;});audit_(c.user,'Importación POA',area,added+' nuevos, '+updated+' actualizados');return {added,updated};});}
+function saveMonthly(p){return lock_(()=>{
+  const c=context_(), cat=catalogs_(c.users), area=validArea_(p,c,cat), req=requestId_(p), year=Number(p.anio), month=Number(p.mes), cal=calendar_(year)[month-1];check_(cal,'Mes inválido.');
+  const rows=read_('monthly'), retry=rows.find(r=>r.solicitud===req&&r.creadoPor===c.user.correo);if(retry)return cleanRow_(retry);
+  const poa=getPoa_(p.poaId,year);check_(norm_(poa.area)===norm_(area),'Para la planificación mensual selecciona el POA de tu área.');check_(isAllowedQuarter_(poa,month),'El indicador/actividad no está programado para este trimestre.');
+  const weeks=unique_(list_(p.semanas));check_(weeks.length&&weeks.every(w=>cal.weeks.some(x=>String(x.week)===w)),'Selecciona una o más semanas válidas.');
+  const fechaTentativa=str_(p.fechaTentativa);if(fechaTentativa){const period=periodForDate_(year,fechaTentativa);check_(period.month===month&&weeks.includes(String(period.week)),'La fecha tentativa debe pertenecer a una de las semanas seleccionadas.');}
+  const titulo=required_(p.titulo,'Nombre de actividad'), own=ownershipFields_(p,c,cat,area);
+  const orden=str_(p.orden);if(orden)check_(isAdmin_(c.user)&&/^\d+$/.test(orden),'El orden es un número reservado a Gestión de Calidad.');
+  check_(!rows.some(r=>r.estado!=='Cancelada'&&r.anio===String(year)&&r.mes===String(month)&&norm_(r.area)===norm_(area)&&r.poaId===poa.id&&norm_(r.titulo)===norm_(titulo)),'Ya existe esta actividad en la planificación mensual.');
+  const row={id:id_('M'),solicitud:req,anio:year,mes:month,semanas:weeks.join('|'),poaId:poa.id,codigo:poa.codigo,indicador:poa.indicador,meta:poa.meta,codigoEN:poa.codigoEN,codigoENAplicado:poa.codigoENAplicado,actividadPOA:poa.actividad,titulo,...own,fechaTentativa,orden,observaciones:str_(p.observaciones).slice(0,2000),creadoPor:c.user.correo,creado:now_(),estado:'Planificada'};
+  write_('monthly',row);audit_(c.user,'Plan mensual',row.id);return row;
+});}
+function cancelMonthly(id){return lock_(()=>{const {user}=context_(),r=read_('monthly').find(r=>r.id===id);check_(r&&canOwn_(user,r),'No puedes cancelar esta actividad.');check_(!read_('agenda').some(a=>a.mensualId===id&&a.estado!=='Cancelada'),'Cancela primero los registros semanales vinculados.');write_('monthly',{...r,estado:'Cancelada'},r._row);audit_(user,'Cancelación mensual',id);return {ok:true};});}
+function saveAgenda(p){return lock_(()=>{
+  const c=context_(),cat=catalogs_(c.users),req=requestId_(p),year=Number(p.anio),month=Number(p.mes),week=Number(p.semana),date=plannedDate_(year,month,week,str_(p.fecha));
+  const agenda=read_('agenda'),retry=agenda.find(r=>r.solicitud===req&&r.creadoPor===c.user.correo);if(retry)return cleanRow_(retry);
+  let source,own,title,origin,reason='',monthlyId='';
+  if(p.mensualId){
+    const plan=read_('monthly').find(r=>r.id===p.mensualId);
+    check_(canScheduleMonthly_(plan,month,week,year)&&canOwn_(c.user,plan),'La actividad mensual no está disponible para esta semana o coordinación.');
+    check_(!duplicateOccurrence_(agenda,plan.id,week,date,''),'Esta actividad mensual ya está agendada para esa fecha.');
+    source=plan;own={area:plan.area,responsable:plan.responsable,apoyos:plan.apoyos,conocimiento:plan.conocimiento};title=plan.titulo;origin='Plan mensual';monthlyId=plan.id;
+  }else{
+    const area=validArea_(p,c,cat),poa=getPoa_(p.poaId,year);source={poaId:poa.id,codigo:poa.codigo,indicador:poa.indicador,meta:poa.meta,codigoEN:poa.codigoEN,codigoENAplicado:poa.codigoENAplicado,actividadPOA:poa.actividad};
+    own=ownershipFields_(p,c,cat,area);title=required_(p.titulo,'Nombre de actividad adicional');reason=required_(p.motivoAdicional,'Motivo de actividad adicional',1000);origin='Adicional';
+    check_(!agenda.some(a=>a.estado!=='Cancelada'&&a.anio===String(year)&&a.fecha===date&&norm_(a.area)===norm_(area)&&norm_(a.titulo)===norm_(title)),'Ya existe una actividad con este nombre y fecha.');
   }
-
-  const actividad = getActivityById_(payload.actividadId);
-  if (!actividad) {
-    throw new Error('La actividad seleccionada no existe.');
-  }
-  if (actividad.coordinacion !== coordinador.coordinacion) {
-    throw new Error('La actividad no pertenece a su coordinación.');
-  }
-
-  const isFinalizada = getRecordsByCoordination_(coordinador.coordinacion).some(
-    (record) =>
-      record.actividadId === payload.actividadId && record.estado === 'Finalizada'
-  );
-  if (isFinalizada) {
-    throw new Error('La actividad ya está finalizada y no admite más registros.');
-  }
-
-  const fecha = new Date(payload.fechaActividad);
-  const mesSemana = getMonthAndWeek_(fecha);
-  const areaNames = getParticipantAreaNames_(actividad, coordinador.coordinacion);
-  const participantEmails = getParticipantEmails_(areaNames);
-  const storage = prepareActivityStorage_(registroFolderNames_(actividad, payload), participantEmails);
-  const evidencias = uploadEvidenceFiles_(payload.fotos || [], storage.evidenceFolder, payload.actividadId);
-
-  const registro = {
-    timestampRegistro: new Date(),
-    registroId: Utilities.getUuid(),
-    actividadId: payload.actividadId,
-    coordinacion: coordinador.coordinacion,
-    correo: userEmail,
-    coordinadorNombre: coordinador.nombre || '',
-    estado: resolveStatusForRecord_(coordinador.coordinacion, payload.actividadId),
-    fechaActividad: payload.fechaActividad,
-    horaInicio: payload.horaInicio,
-    horaFin: payload.horaFin,
-    mes: mesSemana.mes,
-    semanaMes: mesSemana.semana,
-    alumnosHombres: Number(payload.alumnosHombres || 0),
-    alumnasMujeres: Number(payload.alumnasMujeres || 0),
-    docentesHombres: Number(payload.docentesHombres || 0),
-    docentesMujeres: Number(payload.docentesMujeres || 0),
-    administrativosHombres: Number(payload.administrativosHombres || 0),
-    administrativasMujeres: Number(payload.administrativasMujeres || 0),
-    tipoActividad: payload.tipoActividad,
-    objetivoActividad: payload.objetivoActividad,
-    carrerasInvolucradas: payload.carrerasInvolucradas,
-    areasApoyo: payload.areasApoyo,
-    tipoProtagonista: payload.tipoProtagonista,
-    actividadNombre: actividad.actividad,
-    indicadorPoa: actividad.indicadorPoa,
-    urlsEvidencias: evidencias.join(' | '),
-    documentoUrl: '',
-    pdfUrl: ''
-  };
-
-  const documentos = generarDocumentoActividad_(registro, actividad, storage, participantEmails);
-  registro.documentoUrl = documentos.documentoUrl || '';
-  registro.pdfUrl = documentos.pdfUrl || '';
-
-  appendObject_(SHEETS.REGISTROS, HEADERS.REGISTROS, registro);
-  return {
-    ok: true,
-    registroId: registro.registroId,
-    evidencias,
-    documento: registro.documentoUrl,
-    pdf: registro.pdfUrl
-  };
+  const tipo=validateOptions_([p.tipo],cat.tipo,'Tipo de actividad',true)[0],protagonistas=validateOptions_(p.protagonistas,cat.protagonista,'Tipo de protagonista',true).join('|'),eje=validateOptions_([p.eje],cat.eje,'Eje ENE',true)[0];
+  const row={id:id_('A'),solicitud:req,anio:year,mes:month,semana:week,mensualId:monthlyId,poaId:source.poaId,codigo:source.codigo,indicador:source.indicador,meta:source.meta,codigoEN:source.codigoEN,codigoENAplicado:source.codigoENAplicado,actividadPOA:source.actividadPOA,titulo:title,...own,origen:origin,motivoAdicional:reason,fecha:date,descripcion:required_(p.descripcion,'Descripción',2000),tipo,protagonistas,eje,observaciones:str_(p.observaciones).slice(0,2000),creadoPor:c.user.correo,creado:now_(),estado:'Agendada'};
+  write_('agenda',row);audit_(c.user,'Agenda semanal',row.id,origin);return row;
+});}
+function agendaFor_(id,user,owner){const a=read_('agenda').find(r=>r.id===id);check_(a&&(owner?canOwn_(user,a):canSee_(user,a)),'Actividad inexistente o sin permiso.');return a;}
+function cancelAgenda(id){return lock_(()=>{const {user}=context_(),a=agendaFor_(id,user,true);check_(a.estado==='Agendada'&&!read_('evidence').some(e=>e.agendaId===id)&&!read_('execution').some(e=>e.agendaId===id),'No se puede cancelar una actividad con evidencias o ejecución.');write_('agenda',{...a,estado:'Cancelada'},a._row);audit_(user,'Cancelación semanal',id);return {ok:true};});}
+function saveExecution(p){return lock_(()=>{
+  const {user}=context_(),a=agendaFor_(p.agendaId,user,true);check_(['Agendada','Ejecutada'].includes(a.estado),'La actividad está cerrada o cancelada.');
+  const fecha=plannedDate_(a.anio,a.mes,a.semana,str_(p.fecha)),hi=required_(p.horaInicio,'Hora de inicio'),hf=required_(p.horaFin,'Hora de fin');
+  check_(/^([01]\d|2[0-3]):[0-5]\d$/.test(hi)&&/^([01]\d|2[0-3]):[0-5]\d$/.test(hf)&&hi<hf,'El rango de horas no es válido.');
+  const counts=validateCounts_(p.counts),existing=read_('execution').find(r=>r.agendaId===a.id);
+  const row={...existing,id:existing?existing.id:id_('R'),agendaId:a.id,anio:a.anio,mes:a.mes,semana:a.semana,fecha,titulo:a.titulo,origen:a.origen,codigo:a.codigo,indicador:a.indicador,area:a.area,responsable:a.responsable,apoyos:a.apoyos,conocimiento:a.conocimiento,tipo:a.tipo,protagonistas:a.protagonistas,eje:a.eje,horaInicio:hi,horaFin:hf,lugar:required_(p.lugar,'Lugar'),objetivo:required_(p.objetivo,'Objetivo',3000),resultados:required_(p.resultados,'Resultados',6000),...counts,registradoPor:user.correo,actualizado:now_(),estado:'Ejecutada'};
+  write_('execution',row,existing&&existing._row);write_('agenda',{...a,estado:'Ejecutada'},a._row);audit_(user,'Registro de ejecución',a.id,'Participaciones: '+counts.total);return cleanRow_(row);
+});}
+function folder_(parent,name){const it=parent.getFoldersByName(name);return it.hasNext()?it.next():parent.createFolder(name);}
+function activityFolder_(a,users){
+  const rootId=props_().getProperty('CONTROL_EVIDENCE_ROOT_ID');check_(rootId,'La carpeta raíz de evidencias aún no está configurada. Contacta al administrador.');
+  const root=DriveApp.getFolderById(rootId);
+  const y=folder_(root,'EVIDENCIAS '+a.anio),area=folder_(y,safeDriveName_(a.area)),month=folder_(area,String(a.mes).padStart(2,'0')+' '+MONTH_NAMES[Number(a.mes)-1]),week=folder_(month,'Semana '+a.semana);
+  const dest=folder_(week,a.id+' '+safeDriveName_(a.titulo).slice(0,65));
+  const emails=unique_(users.filter(u=>canSee_(u,a)).map(u=>email_(u.correo))).filter(validEmail_);const effective=email_(Session.getEffectiveUser().getEmail());
+  // Do not grant public/link-wide sharing. Errors are surfaced, not swallowed.
+  emails.filter(e=>e!==effective).forEach(e=>dest.addViewer(e));
+  return dest;
 }
-
-function getCoordinatorByEmail_(email) {
-  const rows = getSheetObjects_(SHEETS.COORDINADORES, HEADERS.COORDINADORES);
-  return (
-    rows.find(
-      (r) =>
-        String(r.correo).trim().toLowerCase() ===
-          String(email).trim().toLowerCase() &&
-        String(r.activo).toLowerCase() !== 'false'
-    ) || null
-  );
+function validateFile_(p){check_(['Foto','Lista','Otro'].includes(p.tipo),'Tipo de evidencia no válido.');const name=required_(p.nombre,'Nombre del archivo',160);const mime=str_(p.mime), b64=str_(p.base64);check_(b64.length>0&&b64.length<=5600000,'Archivo vacío o mayor de 4 MB.');
+  const allowed={'image/jpeg':['/9j/'],'image/png':['iVBORw0KGgo'],'application/pdf':['JVBERi0'],'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':['UEsDB'],'application/vnd.openxmlformats-officedocument.wordprocessingml.document':['UEsDB']};
+  check_(allowed[mime]&&allowed[mime].some(prefix=>b64.startsWith(prefix)),'Formato de archivo no permitido o contenido inválido.');
+  check_(p.tipo!=='Foto'||mime.startsWith('image/'),'Las fotos deben ser JPEG o PNG.');check_(p.tipo!=='Lista'||!mime.startsWith('image/'),'Las listas deben ser PDF, DOCX o XLSX.');return {name:safeDriveName_(name),mime,b64};
 }
-
-function getActivitiesByCoordination_(coordinacion) {
-  return getSheetObjects_(SHEETS.ACTIVIDADES, HEADERS.ACTIVIDADES).filter(
-    (row) => row.coordinacion === coordinacion
-  );
-}
-
-function getVisibleActivities_(coordinacion, cuatrimestre) {
-  const normalizedCoord = normalizeText_(coordinacion);
-  const normalizedQuarter = normalizeQuarter_(cuatrimestre, getCurrentQuarter_());
-  return getSheetObjects_(SHEETS.ACTIVIDADES, HEADERS.ACTIVIDADES)
-    .map((row) => {
-      const owner = String(row.coordinacion || '').trim();
-      const involvedAreas = splitAndNormalizeList_(row.areasInvolucradas);
-      const isOwner = normalizeText_(owner) === normalizedCoord;
-      const isInvolved = involvedAreas.includes(normalizedCoord);
-      return {
-        ...row,
-        cuatrimestre: String(row.cuatrimestre || '').trim(),
-        coordinacion: owner,
-        areasInvolucradasLista: splitList_(row.areasInvolucradas),
-        otrasAreasLista: splitList_(row.otrasAreas),
-        esPropietario: isOwner,
-        esParticipante: !isOwner && isInvolved
-      };
-    })
-    .filter((row) => (row.esPropietario || row.esParticipante) && String(row.cuatrimestre || '').trim() === String(normalizedQuarter));
-}
-
-function getActivityById_(actividadId) {
-  return (
-    getSheetObjects_(SHEETS.ACTIVIDADES, HEADERS.ACTIVIDADES).find(
-      (row) => row.actividadId === actividadId
-    ) || null
-  );
-}
-
-function getRecordsByCoordination_(coordinacion) {
-  return getSheetObjects_(SHEETS.REGISTROS, HEADERS.REGISTROS).filter(
-    (row) => row.coordinacion === coordinacion
-  );
-}
-
-
-function resolveStatusForRecord_(coordinacion, actividadId) {
-  const hasPending = getRecordsByCoordination_(coordinacion).some(
-    (record) => record.actividadId === actividadId && record.estado === 'Pendiente'
-  );
-  return hasPending ? 'Finalizada' : 'Pendiente';
-}
-
-function getListsDictionary_() {
-  const requiredLists = ['tipoActividad', 'tipoProtagonista', 'indicadorPoa', 'indicadorEstrategia', 'carreras', 'areaConocimiento'];
-  const defaultError = 'Error list.';
-  const result = requiredLists.reduce((acc, key) => {
-    acc[key] = { items: [], error: null };
-    return acc;
-  }, {});
-
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEETS.LISTAS);
-  if (!sh) {
-    requiredLists.forEach((key) => {
-      result[key].error = defaultError;
-    });
-    return result;
-  }
-
-  const lastRow = sh.getLastRow();
-  const lastCol = sh.getLastColumn();
-  if (lastRow < 1 || lastCol < 1) {
-    requiredLists.forEach((key) => {
-      result[key].error = defaultError;
-    });
-    return result;
-  }
-
-  const values = sh.getRange(1, 1, lastRow, lastCol).getValues();
-  const headers = values[0].map((v) => String(v || '').trim());
-  const dataRows = values.slice(1);
-
-  requiredLists.forEach((key) => {
-    const colIndex = headers.indexOf(key);
-    if (colIndex < 0) {
-      result[key].error = defaultError;
-      return;
-    }
-
-    const items = dataRows
-      .map((row) => String(row[colIndex] || '').trim())
-      .filter((value) => value !== '');
-
-    result[key].items = items;
-  });
-
-  result.indicadoresDetalle = getIndicatorDetails_(values);
-
-  return result;
-}
-
-function getIndicatorDetails_(sheetValues) {
-  if (!Array.isArray(sheetValues) || !sheetValues.length) {
-    return [];
-  }
-
-  const headers = sheetValues[0].map((v) => String(v || '').trim());
-  const indicatorCol = headers.indexOf('indicadorPoa');
-  if (indicatorCol < 0) {
-    return [];
-  }
-  const strategyCol = headers.indexOf('indicadorEstrategia');
-
-  return sheetValues.slice(1).reduce((acc, row) => {
-    const indicador = String(row[indicatorCol] || '').trim();
-    const numberMatch = indicador.match(/^\d+/);
-    if (!indicador || !numberMatch) {
-      return acc;
-    }
-    acc.push({
-      numero: numberMatch[0],
-      indicador,
-      indicadorEstrategia:
-        strategyCol >= 0 ? String(row[strategyCol] || '').trim() : ''
-    });
-    return acc;
-  }, []);
-}
-
-function actualizarOtrasAreasActividad(payload) {
-  const actividadId = String((payload && payload.actividadId) || '').trim();
-  const nuevasAreas = Array.isArray(payload && payload.otrasAreas)
-    ? payload.otrasAreas.map((a) => String(a || '').trim()).filter((a) => a !== '')
-    : [];
-  if (!actividadId) {
-    throw new Error('Debe seleccionar una actividad.');
-  }
-
-  const userEmail = Session.getActiveUser().getEmail();
-  const coordinador = getCoordinatorByEmail_(userEmail);
-  if (!coordinador) {
-    throw new Error('No autorizado.');
-  }
-
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEETS.ACTIVIDADES);
-  if (!sh) {
-    throw new Error(`No existe la hoja ${SHEETS.ACTIVIDADES}.`);
-  }
-
-  const headerRow = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map((h) => String(h || '').trim());
-  const idxActividad = headerRow.indexOf('actividadId');
-  const idxCoordinacion = headerRow.indexOf('coordinacion');
-  const idxAreas = headerRow.indexOf('areasInvolucradas');
-  const idxOtrasAreas = headerRow.indexOf('otrasAreas');
-  if (idxActividad < 0 || idxCoordinacion < 0 || idxAreas < 0 || idxOtrasAreas < 0) {
-    throw new Error('La hoja ActividadesPOA debe tener las columnas actividadId, coordinacion, areasInvolucradas y otrasAreas.');
-  }
-
-  const lastRow = sh.getLastRow();
-  if (lastRow <= 1) {
-    throw new Error('No hay actividades para actualizar.');
-  }
-  const data = sh.getRange(2, 1, lastRow - 1, sh.getLastColumn()).getValues();
-  const normalizedCoord = normalizeText_(coordinador.coordinacion);
-  const rowIndex = data.findIndex((row) => String(row[idxActividad] || '').trim() === actividadId);
-  if (rowIndex < 0) {
-    throw new Error('No se encontró la actividad seleccionada.');
-  }
-
-  const ownerCoord = String(data[rowIndex][idxCoordinacion] || '').trim();
-  if (normalizeText_(ownerCoord) !== normalizedCoord) {
-    throw new Error('Solo el dueño de la actividad puede agregar áreas de apoyo.');
-  }
-
-  const existentes = splitList_(data[rowIndex][idxAreas]);
-  const existentesNormalized = new Set(existentes.map((a) => normalizeText_(a)));
-  const limpias = nuevasAreas.filter((area) => !existentesNormalized.has(normalizeText_(area)));
-  const valorFinal = Array.from(new Set(limpias)).join(', ');
-
-  sh.getRange(rowIndex + 2, idxOtrasAreas + 1).setValue(valorFinal);
-  return { ok: true, actividadId, otrasAreas: splitList_(valorFinal) };
-}
-
-function splitAndNormalizeList_(value) {
-  return splitList_(value).map((v) => normalizeText_(v));
-}
-
-function splitList_(value) {
-  return String(value || '')
-    .split(',')
-    .map((v) => String(v || '').trim())
-    .filter((v) => v !== '');
-}
-
-function normalizeText_(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function getCurrentQuarter_() {
-  const month = Number(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'M'));
-  return Math.ceil(month / 4);
-}
-
-function normalizeQuarter_(value, fallbackQuarter) {
-  const raw = Number(String(value || '').trim());
-  if ([1, 2, 3, 4].indexOf(raw) >= 0) {
-    return raw;
-  }
-  return fallbackQuarter;
-}
-
-function registroFolderNames_(actividad, payload) {
-  const dateValue = new Date(payload.fechaActividad);
-  const year = Utilities.formatDate(
-    String(dateValue) === 'Invalid Date' ? new Date() : dateValue,
-    Session.getScriptTimeZone(),
-    'yyyy'
-  );
-  return {
-    evidenciasPoaFolder: `${DRIVE_ROOT_FOLDER_NAME_PREFIX} ${year}`,
-    indicadorLabel: `Indicador ${extractIndicatorNumber_(actividad.indicadorPoa)}`,
-    actividadNombre: sanitizeFolderName_(actividad.actividad || payload.actividadId || 'Actividad')
-  };
-}
-
-function prepareActivityStorage_(names, participantEmails) {
-  const root = getConfiguredRootFolder_();
-  const evidenciasRoot = getOrCreateSubfolder_(root, names.evidenciasPoaFolder);
-  const indicatorFolder = getOrCreateSubfolder_(evidenciasRoot, names.indicadorLabel);
-  const activityFolder = getOrCreateSubfolder_(indicatorFolder, names.actividadNombre);
-  const evidenceFolder = getOrCreateSubfolder_(activityFolder, 'Evidencias');
-
-  applyEditorsToFolder_(activityFolder, participantEmails);
-  applyEditorsToFolder_(evidenceFolder, participantEmails);
-
-  return {
-    activityFolder,
-    evidenceFolder,
-    reportFolder: activityFolder
-  };
-}
-
-function uploadEvidenceFiles_(files, evidenceFolder, actividadId) {
-  if (!files.length) {
-    return [];
-  }
-  return files.map((file) => {
-    const content = Utilities.base64Decode(file.base64);
-    const blob = Utilities.newBlob(content, file.mimeType, file.fileName);
-    const saved = evidenceFolder.createFile(blob);
-    saved.setDescription(`Actividad ${actividadId}`);
-    return saved.getUrl();
-  });
-}
-
-function generarDocumentoActividad_(registro, actividad, storage, participantEmails) {
-  const dateIso = formatDateForFileName_(registro.fechaActividad);
-  const docName = `ACT_${registro.actividadId}_${dateIso}`;
-  const docFile = DocumentApp.create(docName);
-  const doc = DocumentApp.openById(docFile.getId());
-  const body = doc.getBody();
-  buildActivityDocument_(body, registro, actividad);
+function uploadEvidence(p){return lock_(()=>{
+  const c=context_(),a=agendaFor_(p.agendaId,c.user,false);check_(['Agendada','Ejecutada'].includes(a.estado),'No se admiten evidencias en actividades cerradas o canceladas.');
+  const req=requestId_(p),evidence=read_('evidence'),retry=evidence.find(e=>e.solicitud===req&&e.subidoPor===c.user.correo);if(retry)return cleanRow_(retry);
+  check_(evidence.filter(e=>e.agendaId===a.id).length<50,'Máximo de 50 archivos por actividad.');
+  const f=validateFile_(p),dest=activityFolder_(a,c.users),sub=folder_(dest,p.tipo==='Foto'?'Fotos':p.tipo==='Lista'?'Listas':'Otras evidencias');
+  const file=sub.createFile(Utilities.newBlob(Utilities.base64Decode(f.b64),f.mime,f.name));
+  const row={id:id_('E'),solicitud:req,agendaId:a.id,tipo:p.tipo,nombre:f.name,mime:f.mime,fileId:file.getId(),url:file.getUrl(),subidoPor:c.user.correo,fecha:now_()};
+  try{write_('evidence',row);}catch(error){file.setTrashed(true);throw error;}audit_(c.user,'Evidencia adjunta',a.id,f.name);return row;
+});}
+function closeActivity(id){return lock_(()=>{
+  const c=context_(),a=agendaFor_(id,c.user,true);const rec=read_('execution').find(r=>r.agendaId===a.id);
+  if(a.estado==='Finalizada'&&rec&&rec.pdfUrl)return cleanRow_(rec);
+  check_(a.estado==='Ejecutada'&&rec,'Registra la ejecución antes de generar el informe.');
+  const evidence=read_('evidence').filter(e=>e.agendaId===a.id);
+  const dest=activityFolder_(a,c.users),name='Informe '+a.id;
+  // The stable name allows an interrupted generation to be retried without duplicate reports.
+  let docs=dest.getFilesByName(name),docFile=docs.hasNext()?docs.next():null;
+  if(!docFile){const doc=DocumentApp.create(name);docFile=DriveApp.getFileById(doc.getId());docFile.moveTo(dest);}
+  const doc=DocumentApp.openById(docFile.getId()),body=doc.getBody();body.clear();
+  body.appendParagraph('UNIVERSIDAD DE CIENCIAS COMERCIALES · CAMPUS LEÓN').setHeading(DocumentApp.ParagraphHeading.TITLE);
+  const w=monthWeek_(a.anio,a.mes,a.semana);body.appendParagraph(MONTH_NAMES[Number(a.mes)-1]+' · Semana '+a.semana+' · '+w.start+' al '+w.end).setHeading(DocumentApp.ParagraphHeading.SUBTITLE);
+  body.appendParagraph(a.titulo).setHeading(DocumentApp.ParagraphHeading.HEADING1);
+  const responsible=c.users.find(u=>email_(u.correo)===email_(a.responsable));
+  [['Código',a.id],['Origen',a.origen],['Motivo adicional',a.motivoAdicional],['Indicador',a.codigo+' '+a.indicador],['Actividad POA',a.actividadPOA],['Área responsable',a.area],['Responsable',responsible?responsible.nombre:a.responsable],['Áreas de apoyo',list_(a.apoyos).join(', ')],['Área de conocimiento',a.conocimiento],['Eje ENE',a.eje],['Fecha y horario',rec.fecha+' · '+rec.horaInicio+' a '+rec.horaFin],['Lugar',rec.lugar],['Tipo de actividad',a.tipo],['Protagonistas',list_(a.protagonistas).join(', ')]].filter(x=>x[1]).forEach(([k,v])=>body.appendParagraph(k+': '+v));
+  body.appendParagraph('Objetivo').setHeading(DocumentApp.ParagraphHeading.HEADING2);body.appendParagraph(rec.objetivo);
+  body.appendParagraph('Resultados').setHeading(DocumentApp.ParagraphHeading.HEADING2);body.appendParagraph(rec.resultados);
+  body.appendParagraph('Participaciones').setHeading(DocumentApp.ParagraphHeading.HEADING2);
+  body.appendTable([['Categoría','M','V','T'],...COUNT_ROLES.map((role,i)=>[role,String(rec['m'+i]||0),String(rec['v'+i]||0),String(Number(rec['m'+i]||0)+Number(rec['v'+i]||0))]),['Total',rec.mujeres,rec.varones,rec.total]]);
+  body.appendParagraph('Evidencias y listas').setHeading(DocumentApp.ParagraphHeading.HEADING2);
+  if(!evidence.length)body.appendParagraph('No se adjuntaron evidencias.');
+  evidence.forEach(e=>{body.appendParagraph(e.tipo+' · '+e.nombre).editAsText().setLinkUrl(e.url);if(e.tipo==='Foto'){try{const image=body.appendImage(DriveApp.getFileById(e.fileId).getBlob()),width=image.getWidth(),height=image.getHeight(),scale=Math.min(1,440/width,320/height);image.setWidth(Math.round(width*scale)).setHeight(Math.round(height*scale));}catch(error){body.appendParagraph('Imagen disponible en el enlace.');}}});
   doc.saveAndClose();
-
-  const source = DriveApp.getFileById(docFile.getId());
-  const copyInReport = source.makeCopy(docName, storage.reportFolder);
-  const copyInActivity = source.makeCopy(docName, storage.activityFolder);
-  source.setTrashed(true);
-
-  applyEditorsToFile_(copyInReport, participantEmails);
-  applyEditorsToFile_(copyInActivity, participantEmails);
-
-  const pdfBlob = DocumentApp.openById(copyInActivity.getId()).getAs(MimeType.PDF).setName(`${docName}.pdf`);
-  const pdfInActivity = storage.activityFolder.createFile(pdfBlob);
-  const pdfInReport = storage.reportFolder.createFile(pdfBlob.copyBlob().setName(`${docName}.pdf`));
-  applyEditorsToFile_(pdfInActivity, participantEmails);
-  applyEditorsToFile_(pdfInReport, participantEmails);
-
-  return {
-    documentoUrl: copyInActivity.getUrl(),
-    pdfUrl: pdfInActivity.getUrl(),
-    documentoReporteUrl: copyInReport.getUrl()
-  };
-}
-
-function getOrCreateSubfolder_(parentFolder, folderName) {
-  const existing = parentFolder.getFoldersByName(folderName);
-  if (existing.hasNext()) {
-    return existing.next();
-  }
-  return parentFolder.createFolder(folderName);
-}
-
-function buildActivityDocument_(body, registro, actividad) {
-  body.clear();
-  body.setAttributes({
-    [DocumentApp.Attribute.FONT_FAMILY]: 'Arial',
-    [DocumentApp.Attribute.FONT_SIZE]: 11
-  });
-
-  appendTitle_(body, 'Universidad de Ciencias Comerciales');
-  appendTitle_(body, 'Reporte de Actividad POA');
-  appendNormalLine_(body, `Fecha de generación: ${formatDateTimeNow_()}`, true);
-  body.appendParagraph('');
-
-  appendSectionTitle_(body, '1. INFORMACIÓN GENERAL');
-  appendLabelValue_(body, 'Actividad', registro.actividadNombre);
-  appendLabelValue_(body, 'Código actividad', registro.actividadId);
-  appendLabelValue_(body, 'Realizada por', registro.coordinacion);
-  appendLabelValue_(body, 'Coordinador responsable', registro.coordinadorNombre || 'N/D');
-  appendLabelValue_(body, 'Fecha', registro.fechaActividad);
-  appendLabelValue_(body, 'Hora', `${registro.horaInicio} a ${registro.horaFin}`);
-  appendLabelValue_(body, 'Estado', registro.estado);
-
-  appendSectionTitle_(body, '2. PARTICIPACIÓN');
-  appendLabelValue_(body, 'Coordinaciones participantes', joinNonEmpty_([actividad.areasInvolucradas, actividad.otrasAreas], ' | '));
-  appendLabelValue_(body, 'Carreras participantes', registro.carrerasInvolucradas);
-  appendLabelValue_(body, 'Áreas de apoyo', registro.areasApoyo);
-
-  appendSectionTitle_(body, '3. INDICADOR');
-  appendNormalLine_(body, registro.indicadorPoa || 'N/D');
-
-  appendSectionTitle_(body, '4. OBJETIVO');
-  appendNormalLine_(body, registro.objetivoActividad || 'N/D');
-
-  appendSectionTitle_(body, '5. PARTICIPANTES');
-  appendParticipantsTable_(body, registro);
-
-  appendSectionTitle_(body, '6. EVIDENCIAS');
-  appendEvidenceSection_(body, splitPipeList_(registro.urlsEvidencias));
-
-  appendSectionTitle_(body, '7. PIE');
-  appendNormalLine_(body, 'Documento generado automáticamente por Sistema POA.');
-}
-
-function appendTitle_(body, text) {
-  const p = body.appendParagraph(text || '');
-  p.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
-  p.setBold(true);
-  p.setFontSize(18);
-}
-
-function appendSectionTitle_(body, text) {
-  const p = body.appendParagraph(text || '');
-  p.setBold(true);
-  p.setFontSize(14);
-  p.setForegroundColor(INSTITUTIONAL_BLUE);
-  p.setSpacingBefore(14);
-  p.setSpacingAfter(6);
-}
-
-function appendLabelValue_(body, label, value) {
-  const p = body.appendParagraph(`${label}: ${value || 'N/D'}`);
-  p.setFontSize(11);
-  p.setSpacingAfter(4);
-}
-
-function appendNormalLine_(body, text, isMuted) {
-  const p = body.appendParagraph(text || '');
-  p.setFontSize(11);
-  if (isMuted) {
-    p.setForegroundColor('#5f6368');
-  }
-}
-
-function appendParticipantsTable_(body, registro) {
-  const alumnosM = Number(registro.alumnosHombres || 0);
-  const alumnasF = Number(registro.alumnasMujeres || 0);
-  const docentesM = Number(registro.docentesHombres || 0);
-  const docentesF = Number(registro.docentesMujeres || 0);
-  const admM = Number(registro.administrativosHombres || 0);
-  const admF = Number(registro.administrativasMujeres || 0);
-  const totalM = alumnosM + docentesM + admM;
-  const totalF = alumnasF + docentesF + admF;
-
-  const table = body.appendTable([
-    ['Categoría', 'Mujeres', 'Varones'],
-    ['Estudiantes', String(alumnasF), String(alumnosM)],
-    ['Docentes', String(docentesF), String(docentesM)],
-    ['Administrativos', String(admF), String(admM)],
-    ['TOTAL', String(totalF), String(totalM)]
-  ]);
-
-  table.setBorderWidth(1);
-  const headerRow = table.getRow(0);
-  for (let c = 0; c < headerRow.getNumCells(); c++) {
-    headerRow.getCell(c).setBackgroundColor('#E8EEF7').editAsText().setBold(true);
-  }
-}
-
-function appendEvidenceSection_(body, evidenceUrls) {
-  if (!evidenceUrls.length) {
-    appendNormalLine_(body, 'No se registraron evidencias.');
-    return;
-  }
-  appendNormalLine_(body, 'Evidencias adjuntas');
-  evidenceUrls.forEach((url, index) => {
-    const fileId = extractDriveFileId_(url);
-    if (fileId) {
-      try {
-        const imageBlob = DriveApp.getFileById(fileId).getBlob();
-        body.appendImage(imageBlob).setWidth(450);
-        return;
-      } catch (error) {
-        // Si falla inserción de imagen, dejar enlace.
-      }
-    }
-    const p = body.appendParagraph(`Evidencia ${index + 1}`);
-    p.setLinkUrl(url);
-    p.setForegroundColor('#1155CC');
-  });
-}
-
-function getConfiguredRootFolder_() {
-  if (DRIVE_ROOT_FOLDER_ID === 'REEMPLAZAR_CON_FOLDER_ID_PRINCIPAL') {
-    throw new Error('Configurar DRIVE_ROOT_FOLDER_ID antes de registrar actividades con evidencias/documentos.');
-  }
-  return DriveApp.getFolderById(DRIVE_ROOT_FOLDER_ID);
-}
-
-function applyEditorsToFolder_(folder, emails) {
-  const uniqueEmails = uniqueEmails_(emails);
-  uniqueEmails.forEach((email) => {
-    try {
-      folder.addEditor(email);
-    } catch (error) {
-      Logger.log(`No fue posible agregar editor ${email} a carpeta ${folder.getName()}: ${error}`);
-    }
-  });
-}
-
-function applyEditorsToFile_(file, emails) {
-  const uniqueEmails = uniqueEmails_(emails);
-  uniqueEmails.forEach((email) => {
-    try {
-      file.addEditor(email);
-    } catch (error) {
-      Logger.log(`No fue posible agregar editor ${email} a archivo ${file.getName()}: ${error}`);
-    }
-  });
-}
-
-function getParticipantAreaNames_(actividad, ownerCoordination) {
-  const areas = []
-    .concat(splitList_(actividad.areasInvolucradas))
-    .concat(splitList_(actividad.otrasAreas))
-    .concat([ownerCoordination]);
-  return Array.from(new Set(areas.map((v) => String(v || '').trim()).filter((v) => v !== '')));
-}
-
-function getParticipantEmails_(areas) {
-  const coordinadores = getSheetObjects_(SHEETS.COORDINADORES, HEADERS.COORDINADORES);
-  const normalizedAreas = new Set(areas.map((area) => normalizeText_(area)));
-  const emails = coordinadores
-    .filter((c) => String(c.activo).toLowerCase() !== 'false' && normalizedAreas.has(normalizeText_(c.coordinacion)))
-    .map((c) => String(c.correo || '').trim().toLowerCase())
-    .filter((email) => email !== '');
-  return Array.from(new Set(emails));
-}
-
-function uniqueEmails_(emails) {
-  return Array.from(
-    new Set((emails || []).map((e) => String(e || '').trim().toLowerCase()).filter((e) => e !== ''))
-  );
-}
-
-function extractIndicatorNumber_(indicadorPoa) {
-  const raw = String(indicadorPoa || '').trim();
-  const numberMatch = raw.match(/\d+/);
-  return numberMatch ? numberMatch[0] : 'Sin indicador';
-}
-
-function sanitizeFolderName_(value) {
-  return String(value || '')
-    .replace(/[\\/:*?"<>|#%{}~]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function formatDateForFileName_(value) {
-  const dateValue = new Date(value);
-  if (String(dateValue) === 'Invalid Date') {
-    return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  }
-  return Utilities.formatDate(dateValue, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-}
-
-function splitPipeList_(value) {
-  return String(value || '')
-    .split('|')
-    .map((v) => String(v || '').trim())
-    .filter((v) => v !== '');
-}
-
-function joinNonEmpty_(values, separator) {
-  return (values || [])
-    .map((v) => String(v || '').trim())
-    .filter((v) => v !== '')
-    .join(separator || ', ');
-}
-
-function extractDriveFileId_(url) {
-  const raw = String(url || '').trim();
-  if (!raw) {
-    return null;
-  }
-  const idByD = raw.match(/\/d\/([a-zA-Z0-9_-]+)/);
-  if (idByD && idByD[1]) {
-    return idByD[1];
-  }
-  const idByParam = raw.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-  if (idByParam && idByParam[1]) {
-    return idByParam[1];
-  }
-  return null;
-}
-
-function formatDateTimeNow_() {
-  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm');
-}
-
-function getMonthAndWeek_(dateValue) {
-  const monthName = Utilities.formatDate(dateValue, Session.getScriptTimeZone(), 'MMMM');
-  const day = Number(Utilities.formatDate(dateValue, Session.getScriptTimeZone(), 'd'));
-  const semana = `Semana ${Math.ceil(day / 7)}`;
-  return {
-    mes: monthName.charAt(0).toUpperCase() + monthName.slice(1),
-    semana
-  };
-}
-
-function validatePayload_(payload) {
-  const required = [
-    'actividadId',
-    'fechaActividad',
-    'horaInicio',
-    'horaFin',
-    'tipoActividad',
-    'objetivoActividad'
-  ];
-
-  required.forEach((field) => {
-    if (!payload[field]) {
-      throw new Error(`El campo ${field} es obligatorio.`);
-    }
-  });
-}
-
-function ensureSheetWithHeaders_(ss, sheetName, headers) {
-  const sh = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
-  const firstRow = sh.getRange(1, 1, 1, headers.length).getValues()[0];
-  const sameHeaders = headers.every((h, i) => firstRow[i] === h);
-  if (!sameHeaders) {
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
-  }
-}
-
-function getSheetObjects_(sheetName, headers) {
-  const sh = SpreadsheetApp.getActive().getSheetByName(sheetName);
-  if (!sh) {
-    throw new Error(`No existe la hoja ${sheetName}. Ejecute initializeSheets().`);
-  }
-
-  const lastRow = sh.getLastRow();
-  if (lastRow <= 1) {
-    return [];
-  }
-
-  const values = sh.getRange(2, 1, lastRow - 1, headers.length).getValues();
-  return values.map((row) => {
-    const obj = {};
-    headers.forEach((header, index) => {
-      obj[header] = row[index];
-    });
-    return obj;
-  });
-}
-
-function appendObject_(sheetName, headers, obj) {
-  const sh = SpreadsheetApp.getActive().getSheetByName(sheetName);
-  if (!sh) {
-    throw new Error(`No existe la hoja ${sheetName}.`);
-  }
-  const row = headers.map((header) => {
-    const value = obj[header];
-    return value === undefined || value === null ? '' : value;
-  });
-  sh.appendRow(row);
-}
+  const pdfName=name+'.pdf',pdfs=dest.getFilesByName(pdfName);while(pdfs.hasNext())pdfs.next().setTrashed(true);
+  const pdf=dest.createFile(docFile.getAs(MimeType.PDF).setName(pdfName));
+  const row={...rec,estado:'Finalizada',carpetaUrl:dest.getUrl(),documentoUrl:docFile.getUrl(),pdfUrl:pdf.getUrl(),actualizado:now_()};
+  write_('execution',row,rec._row);write_('agenda',{...a,estado:'Finalizada'},a._row);audit_(c.user,'Informe generado y actividad cerrada',id);return cleanRow_(row);
+});}
