@@ -1,0 +1,198 @@
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ls=v=>String(v||'').split('|').filter(Boolean);
+const roles=['Estudiantes','Docentes','Administrativos','Servidores públicos','Familias','Directivos','Otros'];
+const views={home:'Inicio',poa:'Catálogo POA',month:'Plan mensual',week:'Agenda semanal',execution:'Ejecución y evidencias',reports:'Seguimiento'};
+const S={data:null,view:'home',year:2027,month:1,week:1,search:'',area:'',status:'',busy:false,request:0};
+const uuid=()=>globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+const api=(method,...args)=>new Promise((resolve,reject)=>{
+  if(window.controlDemo){Promise.resolve().then(()=>window.controlDemo(method,...args)).then(resolve,reject);return;}
+  if(!window.google?.script?.run){reject(new Error('Abre la aplicación publicada en Apps Script.'));return;}
+  google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e?.message||String(e))))[method](...args);
+});
+const user=()=>S.data.user, admin=()=>user().rol.toLowerCase()==='admin';
+const owns=a=>admin()||user().coordinacion.toLowerCase()===a.area.toLowerCase();
+const responsible=email=>S.data.users.find(u=>u.correo.toLowerCase()===String(email).toLowerCase())?.nombre||email;
+const mon=()=>S.data.calendar[S.month-1], wk=()=>mon().weeks[S.week-1];
+const shortDate=d=>d?d.slice(8,10)+'/'+d.slice(5,7):'—';
+const dateText=d=>d?d.slice(8,10)+'/'+d.slice(5,7)+'/'+d.slice(0,4):'—';
+const fmt=n=>Number(n||0).toLocaleString('es-NI');
+const find=(key,id)=>S.data[key].find(r=>r.id===id);
+const active=a=>a.estado!=='Cancelada';
+const matches=r=>(!S.area||r.area===S.area||ls(r.apoyos).includes(S.area))&&(!S.search||[r.titulo,r.actividad,r.codigo,r.indicador,r.area,r.apoyos].join(' ').toLowerCase().includes(S.search.toLowerCase()));
+const tag=(text,color='')=>'<span class="tag '+color+'">'+h(text)+'</span>';
+const statusTag=v=>tag(v,v==='Finalizada'?'green':v==='Ejecutada'?'amber':v==='Cancelada'?'red':'blue');
+const action=(label,kind,id='',className='secondary')=>'<button type="button" class="btn '+className+'" data-action="'+h(kind)+'" data-id="'+h(id)+'">'+h(label)+'</button>';
+const opt=(vals,value='')=>vals.map(v=>{const item=typeof v==='object'?v:{value:v,label:v};return '<option value="'+h(item.value)+'" '+(String(item.value)===String(value)?'selected':'')+'>'+h(item.label)+'</option>';}).join('');
+const select=(name,vals,placeholder,value='')=>'<select name="'+name+'" id="'+name+'" required>'+(placeholder?'<option value="">'+h(placeholder)+'</option>':'')+opt(vals,value)+'</select>';
+const input=(name,value='',type='text',required=true,extra='')=>'<input name="'+name+'" id="'+name+'" type="'+type+'" value="'+h(value)+'" '+(required?'required':'')+' '+extra+'>';
+const textarea=(name,value='',required=true,extra='')=>'<textarea name="'+name+'" id="'+name+'" '+(required?'required':'')+' '+extra+'>'+h(value)+'</textarea>';
+const field=(name,label,html,full=false,help='')=>'<div class="field '+(full?'full':'')+'"><label for="'+name+'">'+h(label)+'</label>'+html+(help?'<small>'+h(help)+'</small>':'')+'</div>';
+const choices=(name,values,selected=[])=>'<fieldset><div class="choices">'+values.map(v=>{const o=typeof v==='object'?v:{value:v,label:v};return '<label class="choice"><input type="checkbox" name="'+name+'" value="'+h(o.value)+'" '+(selected.includes(String(o.value))?'checked':'')+'> '+h(o.label)+'</label>';}).join('')+'</div></fieldset>';
+const title=(name,desc,buttons='')=>'<div class="page-head"><div><h1>'+h(name)+'</h1><p>'+h(desc)+'</p></div><div class="buttons">'+buttons+'</div></div>';
+const empty=(heading,desc,btn='')=>'<div class="empty"><h3>'+h(heading)+'</h3><p>'+h(desc)+'</p>'+btn+'</div>';
+const alert=(message,kind='info')=>'<div class="alert '+kind+'">'+h(message)+'</div>';
+const panel=(heading,body,extra='')=>'<section class="panel"><div class="panel-head"><h2>'+h(heading)+'</h2>'+extra+'</div>'+body+'</section>';
+function toast(message,error=false){const t=$('toast');t.textContent=message;t.className=error?'error':'';t.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>t.hidden=true,6500);}
+function setBusy(v){S.busy=v;document.querySelectorAll('#overlay button, #overlay input[type=file]').forEach(el=>el.disabled=v);$('close').disabled=v;}
+function modal(name,desc,body){$('dialogTitle').textContent=name;$('dialogDesc').textContent=desc;$('dialogBody').innerHTML=body;$('overlay').hidden=false;document.body.style.overflow='hidden';$('close').focus();}
+function closeModal(){if(S.busy)return;$('overlay').hidden=true;document.body.style.overflow='';$('dialogBody').innerHTML='';}
+function err(e){const message=e?.message||String(e);toast(message,true);const form=$('dialogBody').querySelector('form');if(form){let box=form.querySelector('.form-error');if(!box){box=document.createElement('div');box.className='alert error form-error';box.setAttribute('role','alert');form.prepend(box);}box.textContent=message;box.scrollIntoView({block:'nearest'});}}
+async function reload(showLoader=false){
+  const seq=++S.request;if(showLoader)$('app').innerHTML='<div class="loading-card"><div class="spinner"></div><h2>Cargando planificación</h2></div>';
+  try{const data=await api('getControlState',S.year);if(seq!==S.request)return;S.data=data;S.week=Math.min(S.week,mon().weeks.length);$('userName').textContent=data.user.nombre||data.user.correo;$('userArea').textContent=data.user.coordinacion;$('avatar').textContent=(data.user.nombre||data.user.correo).split(' ').slice(0,2).map(n=>n[0]).join('').toUpperCase();$('modeLabel').textContent=window.controlDemo?'Modo demostración':admin()?'Administración':'Coordinación';render();
+  }catch(e){if(seq!==S.request)return;$('app').innerHTML=alert(e.message,'error')+action('Reintentar','refresh','','secondary');}
+}
+function go(view){if(!views[view])return;S.view=view;S.search='';S.area='';S.status='';$('sidebar').classList.remove('open');render();}
+function render(){if(!S.data)return;document.querySelectorAll('.nav').forEach(b=>{b.classList.toggle('active',b.dataset.view===S.view);if(b.dataset.view===S.view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});$('crumb').textContent=views[S.view];$('app').innerHTML=({home:renderHome,poa:renderPoa,month:renderMonth,week:renderWeek,execution:renderExecution,reports:renderReports}[S.view])();}
+function filters({month=false,search=true,status=false}={}){return '<div class="filterbar">'+(month?'<label class="sr-only" for="filterMonth">Mes</label><select id="filterMonth">'+opt(S.data.calendar.map(m=>({value:m.month,label:m.name})),S.month)+'</select>':'')+'<label class="sr-only" for="filterArea">Área</label><select id="filterArea"><option value="">Todas las áreas visibles</option>'+opt(S.data.catalogs.area,S.area)+'</select>'+(status?'<label class="sr-only" for="filterStatus">Estado</label><select id="filterStatus"><option value="">Todos los estados</option>'+opt(['Agendada','Ejecutada','Finalizada','Cancelada'],S.status)+'</select>':'')+(search?'<label class="sr-only" for="filterSearch">Buscar</label><input id="filterSearch" placeholder="Buscar actividad o indicador…" value="'+h(S.search)+'">':'')+'</div>';}
+function weeks(){return '<div class="weeks">'+mon().weeks.map(w=>'<button class="week-tile '+(S.week===w.week?'selected':'')+'" data-action="selectWeek" data-id="'+w.week+'"><strong>Semana '+w.week+'</strong><small>'+shortDate(w.start)+' – '+shortDate(w.end)+'</small></button>').join('')+'</div>';}
+function stats(items){return '<div class="stats">'+items.map(([label,value,desc,color])=>'<div class="stat"><div class="stat-label">'+h(label)+'<span class="stat-mark '+h(color||'')+'"></span></div><strong>'+h(value)+'</strong><small>'+h(desc)+'</small></div>').join('')+'</div>';}
+function activityCard(a,mode){
+  let right='',tags='',meta='',heading=a.titulo||a.actividad;
+  if(mode==='poa'){tags=tag(a.codigo,'teal')+tag('T'+ls(a.trimestres).join(' · T'));meta=h(a.area)+' · Meta: '+h(a.meta||'N/D')+' · Línea base: '+h(a.lineaBase||'N/D');right=owns(a)?action('Planificar','newMonth',a.id,'secondary'):'';}
+  if(mode==='month'){tags=tag(a.codigo,'teal')+tag('Semana '+ls(a.semanas).join(', '))+(a.estado==='Cancelada'?statusTag(a.estado):tag('Plan mensual','blue'));meta=h(a.area)+' · '+h(responsible(a.responsable))+(a.apoyos?' · Apoyo: '+h(ls(a.apoyos).join(', ')):'');right=action('Ver detalle','monthDetail',a.id)+(owns(a)&&active(a)?action('Agendar','newWeek',a.id,''):'');}
+  if(mode==='agenda'){tags=tag(a.codigo,'teal')+tag(a.origen,a.origen==='Adicional'?'amber':'blue')+statusTag(a.estado);meta=h(dateText(a.fecha))+' · '+h(a.area)+' · '+h(responsible(a.responsable));if(a.apoyos)meta+=' · Apoyo: '+h(ls(a.apoyos).join(', '));right=action('Abrir','detail',a.id,a.estado==='Finalizada'?'secondary':'');}
+  return '<article class="activity"><div><div class="tags">'+tags+'</div><h3>'+h(heading)+'</h3><div class="activity-meta"><span>'+meta+'</span></div>'+(mode==='poa'?'<p class="muted" style="margin-top:6px">'+h(a.indicador)+'</p>':'')+'</div><div class="right">'+right+'</div></article>';
+}
+function renderHome(){
+  const a=S.data.agenda.filter(active),done=a.filter(r=>r.estado==='Finalizada'),p=S.data.monthly.filter(active),e=S.data.execution;
+  const upcoming=a.filter(r=>r.estado!=='Finalizada').sort((x,y)=>x.fecha.localeCompare(y.fecha)).slice(0,5);
+  return title('Bienvenido, '+(user().nombre||'coordinador').split(' ')[0],S.year+' · '+user().coordinacion,action('Nueva planificación','newMonth','',''))+
+  stats([['Actividades del POA',S.data.poa.filter(owns).length,'Catálogo de referencia'],['Planificadas',p.length,'Registros mensuales'],['Actividades en agenda',a.length,done.length+' finalizadas'],['Participaciones',fmt(e.reduce((n,r)=>n+Number(r.total||0),0)),'Registros visibles únicos']])+
+  (!S.data.driveConfigured?alert('La carpeta de evidencias todavía no está configurada. Puedes planificar y registrar ejecución; la carga de archivos y generación de informes se habilitarán al configurar Drive.',''):'')+
+  '<div class="dashboard-grid">'+panel('Próximas y pendientes','<div class="panel-body"><div class="list">'+(upcoming.length?upcoming.map(r=>activityCard(r,'agenda')).join(''):empty('Agenda sin pendientes','Selecciona una actividad de tu plan mensual o agrega una actividad adicional.',action('Abrir agenda','view','week')) )+'</div></div>',action('Ver agenda','view','week','ghost'))+
+  panel('Flujo de trabajo','<div class="panel-body workflow">'+[['Catálogo POA','Indicadores y actividades aprobadas','poa'],['Plan mensual','Define las semanas y responsables','month'],['Agenda semanal','Programa la actividad o registra una adicional','week'],['Ejecución e informe','Participantes, listas, fotos y resultados','execution']].map(([a,b,v],i)=>'<div class="step"><div class="step-num">'+(i+1)+'</div><div style="flex:1"><strong>'+a+'</strong><p>'+b+'</p></div>'+action('Abrir','view',v,'ghost')+'</div>').join('')+'</div>')+'</div>';
+}
+function renderPoa(){const rows=S.data.poa.filter(matches);return title('Catálogo POA '+S.year,'Fuente de los indicadores, metas y actividades de todas las áreas.',admin()?action('Importar matriz Excel','import','',''):'')+filters()+(
+  rows.length?'<div class="list">'+rows.map(a=>activityCard(a,'poa')).join('')+'</div>':empty('Sin actividades del POA','Gestión de Calidad debe importar el plan aprobado del área.',admin()?action('Importar matriz','import','',''):''));}
+function renderMonth(){
+  const rows=S.data.monthly.filter(a=>Number(a.mes)===S.month&&matches(a));return title('Plan mensual',mon().name+' de '+S.year+' · '+mon().weeks.length+' semanas operativas',action('Nueva actividad','newMonth','',''))+filters({month:true})+weeks()+
+  (rows.length?'<div class="list">'+rows.map(a=>activityCard(a,'month')).join('')+'</div>':empty('Sin actividades planificadas','Registra actividades vinculadas al POA y selecciona una o varias semanas.',action('Planificar actividad','newMonth','','')));
+}
+function renderWeek(){
+  const rows=S.data.agenda.filter(a=>Number(a.mes)===S.month&&Number(a.semana)===S.week&&matches(a)&&(!S.status||a.estado===S.status));
+  return title('Agenda semanal',mon().name+' · Semana '+S.week+' · '+dateText(wk().start)+' al '+dateText(wk().end),action('Desde plan mensual','newWeek','','')+action('+ Actividad adicional','additional','','secondary'))+filters({month:true,status:true})+weeks()+
+  (rows.length?'<div class="list">'+rows.map(a=>activityCard(a,'agenda')).join('')+'</div>':empty('No hay actividades en esta semana','Las actividades del plan mensual aparecen al seleccionar la semana correspondiente.',action('Seleccionar del plan mensual','newWeek','','')));
+}
+function renderExecution(){
+  const rows=S.data.agenda.filter(a=>Number(a.mes)===S.month&&matches(a)&&(!S.status||a.estado===S.status));return title('Ejecución y evidencias','Registra resultados, adjunta listas y fotos; genera el informe de cada actividad.')+filters({month:true,status:true})+
+  (rows.length?'<div class="list">'+rows.map(a=>activityCard(a,'agenda')).join('')+'</div>':empty('No hay actividades que mostrar','Programa una actividad en la agenda semanal para iniciar el registro.',action('Ir a agenda','view','week')));}
+function renderReports(){
+  const rows=S.data.agenda.filter(a=>active(a)&&matches(a)),ids=new Set(rows.map(a=>a.id)),exec=S.data.execution.filter(a=>ids.has(a.agendaId)),final=rows.filter(a=>a.estado==='Finalizada'),additional=rows.filter(a=>a.origen==='Adicional');
+  const areaRows=[...new Set(rows.map(a=>a.area))].map(area=>{const aa=rows.filter(r=>r.area===area),f=aa.filter(r=>r.estado==='Finalizada').length;return {area,total:aa.length,final:f};});
+  return title('Seguimiento institucional','Cifras por actividad única y área responsable, sin duplicar por áreas de apoyo.',action('Exportar registro CSV','export','',''))+filters()+
+  stats([['Actividades',rows.length,'Sin canceladas'],['Finalizadas',final.length,'Informe generado'],['Adicionales',additional.length,'Fuera del plan mensual','amber'],['Participaciones',fmt(exec.reduce((n,r)=>n+Number(r.total||0),0)),'No equivale a personas únicas']])+
+  panel('Avance operativo por área','<div class="panel-body">'+(areaRows.length?areaRows.map(a=>'<div class="progress-row"><div><strong>'+h(a.area)+'</strong><span>'+a.final+' / '+a.total+'</span></div><div class="bar-track"><div class="bar-fill" style="width:'+Math.round(100*a.final/a.total)+'%"></div></div></div>').join(''):'<p class="muted">Sin registros.</p>')+'</div>')+
+  panel('Registro de ejecución','<div class="table-scroll"><table><thead><tr><th>Actividad</th><th>Área</th><th>Fecha</th><th>M</th><th>V</th><th>Total</th><th>Informe</th></tr></thead><tbody>'+exec.map(r=>'<tr><td class="wrap">'+h(r.titulo)+'<br>'+tag(r.codigo)+'</td><td>'+h(r.area)+'</td><td>'+dateText(r.fecha)+'</td><td class="numeric">'+fmt(r.mujeres)+'</td><td class="numeric">'+fmt(r.varones)+'</td><td class="numeric">'+fmt(r.total)+'</td><td>'+link(r.pdfUrl,'PDF')+'</td></tr>').join('')+'</tbody></table></div>');
+}
+function formWrap(content,submit,extra=''){return '<form id="modalForm">'+content+'<div class="form-actions">'+extra+'<button type="button" class="btn secondary" data-action="close">Cancelar</button><button class="btn" type="submit">'+h(submit)+'</button></div></form>';}
+function formData(form){const d=new FormData(form),out={};for(const [k,v] of d){if(Object.hasOwn(out,k)){out[k]=[].concat(out[k],v);}else out[k]=v;}return out;}
+function bindForm(fn){$('modalForm').addEventListener('submit',async e=>{e.preventDefault();if(S.busy)return;const form=e.currentTarget,d=formData(form);setBusy(true);try{await fn(d);setBusy(false);closeModal();await reload();toast('Cambios guardados.');}catch(error){setBusy(false);err(error);}});}
+function areaField(area){return admin()?field('area','Área responsable',select('area',S.data.catalogs.area,'Seleccione área',area)):field('area','Área responsable',input('area',user().coordinacion,'text',true,'readonly'));}
+function ownerFields(area){
+  return areaField(area)+field('responsable','Responsable',select('responsable',[],'Selecciona un responsable'))+
+  field('conocimiento','Área de conocimiento',select('conocimiento',S.data.catalogs.conocimiento,'Selecciona área'),true)+
+  field('apoyos','Áreas de apoyo',choices('apoyos',S.data.catalogs.area),true,'Las coordinaciones seleccionadas podrán consultar y aportar evidencias en la misma actividad.');
+}
+function populateOwners(area){$('responsable').innerHTML='<option value="">Selecciona responsable</option>'+opt(S.data.users.filter(u=>u.coordinacion===area).map(u=>({value:u.correo,label:u.nombre||u.correo})),user().correo);}
+function poaOptions(area,month,additional){return S.data.poa.filter(a=>additional||(a.area===area&&ls(a.trimestres).includes(String(Math.ceil(month/3))))).map(p=>({value:p.id,label:p.codigo+' · '+p.actividad+' ('+p.area+')'}));}
+function showPoaContext(poaId){const p=find('poa',poaId);$('poaContext').innerHTML=p?' <strong>'+h(p.codigo)+'</strong> · '+h(p.indicador)+'<br>Meta: '+h(p.meta||'N/D')+' · Línea base: '+h(p.lineaBase||'N/D')+(p.codigoEN?' · EN: '+h(p.codigoEN):''):'';}
+function openMonthly(poaId){
+  const initial=find('poa',poaId),area=(initial&&owns(initial)?initial.area:user().coordinacion),req=uuid();
+  if(initial&&!ls(initial.trimestres).includes(String(Math.ceil(S.month/3)))){const q=Number(ls(initial.trimestres)[0]);if(q)S.month=(q-1)*3+1;}
+  modal('Nueva planificación mensual','Selecciona una actividad del POA; puedes concretarla con un nombre para el mes.',formWrap('<div class="grid-form">'+ownerFields(area)+
+    field('mes','Mes',select('mes',S.data.calendar.map(m=>({value:m.month,label:m.name})),null,S.month))+
+    field('poaId','Actividad del POA',select('poaId',poaOptions(area,S.month,false),'Seleccione actividad',poaId),true)+
+    '<div class="context-box field full" id="poaContext"></div>'+field('titulo','Nombre de la actividad',input('titulo',initial?.actividad||''),true)+
+    '<div class="field full"><label>Semanas de ejecución</label><div id="weekOptions"></div></div>'+
+    field('fechaTentativa','Fecha tentativa',input('fechaTentativa','','date',false))+
+    (admin()?field('orden','Orden (Gestión de Calidad)',input('orden','','number',false,'min="0" step="1"')):'')+
+    field('observaciones','Observaciones',textarea('observaciones','',false),true)+'</div>','Guardar planificación'));
+  function updateWeeks(){const m=S.data.calendar[Number($('mes').value)-1];$('weekOptions').innerHTML=choices('semanas',m.weeks.map(w=>({value:String(w.week),label:'Semana '+w.week+' · '+shortDate(w.start)})));$('fechaTentativa').min=m.weeks[0].start;$('fechaTentativa').max=m.weeks.at(-1).end;$('fechaTentativa').value='';}
+  function updatePoa(){const old=$('poaId').value;$('poaId').innerHTML='<option value="">Seleccione actividad</option>'+opt(poaOptions($('area').value,Number($('mes').value),false),old);showPoaContext($('poaId').value);}
+  populateOwners(area);updateWeeks();showPoaContext(poaId);
+  $('area').addEventListener('change',()=>{populateOwners($('area').value);updatePoa();});
+  $('mes').addEventListener('change',()=>{updateWeeks();updatePoa();});
+  $('poaId').addEventListener('change',()=>{const prev=$('titulo').value;const p=find('poa',$('poaId').value);if(p&&!prev)$('titulo').value=p.actividad;showPoaContext($('poaId').value);});
+  bindForm(d=>api('saveMonthly',{...d,anio:S.year,solicitud:req}));
+}
+function openMonthDetail(id){
+  const a=find('monthly',id);if(!a)return;modal(a.titulo,'Plan mensual · '+S.data.calendar[Number(a.mes)-1].name,
+  '<div class="tags">'+tag(a.codigo,'teal')+statusTag(a.estado)+'</div>'+detailGrid([['Indicador',a.indicador],['Meta',a.meta],['Actividad POA',a.actividadPOA],['Semanas',ls(a.semanas).join(', ')],['Área',a.area],['Responsable',responsible(a.responsable)],['Áreas de apoyo',ls(a.apoyos).join(', ')],['Área de conocimiento',a.conocimiento],['Fecha tentativa',dateText(a.fechaTentativa)],['Observaciones',a.observaciones]])+'<div class="form-actions">'+(owns(a)&&active(a)?action('Cancelar planificación','cancelMonth',id,'danger')+action('Agendar','newWeek',id,''):'')+'</div>');
+}
+function openWeekly(planId,additional=false){
+  const initial=find('monthly',planId);if(initial){S.month=Number(initial.mes);if(!ls(initial.semanas).includes(String(S.week)))S.week=Number(ls(initial.semanas)[0]);}
+  const area=user().coordinacion,req=uuid(),plans=S.data.monthly.filter(a=>owns(a)&&active(a)&&Number(a.mes)===S.month&&ls(a.semanas).includes(String(S.week)));
+  if(!additional&&!plans.length){modal('Sin actividades disponibles',mon().name+' · Semana '+S.week,empty('El plan mensual no tiene actividades en esta semana','Registra primero una planificación mensual o crea una actividad no prevista.',action('Planificar','newMonth','','')+action('Actividad adicional','additional')));return;}
+  modal(additional?'Actividad adicional':'Agendar desde el plan mensual',mon().name+' · Semana '+S.week+' · '+dateText(wk().start)+' al '+dateText(wk().end),formWrap('<div class="grid-form">'+
+    (additional?ownerFields(area)+field('poaId','Indicador / actividad POA relacionada',select('poaId',poaOptions(area,S.month,true),'Selecciona indicador'),true)+'<div class="context-box field full" id="poaContext"></div>'+field('titulo','Nombre de la actividad',input('titulo'),true)+field('motivoAdicional','Motivo de incorporación adicional',textarea('motivoAdicional'),true):field('mensualId','Actividad del plan mensual',select('mensualId',plans.map(a=>({value:a.id,label:a.titulo+' · '+a.codigo})),'Selecciona actividad',planId),true)+'<div class="context-box field full" id="planContext"></div>')+
+    field('fecha','Fecha de actividad',input('fecha',initial?.fechaTentativa>=wk().start&&initial?.fechaTentativa<=wk().end?initial.fechaTentativa:wk().start,'date',true,'min="'+wk().start+'" max="'+wk().end+'"'))+
+    field('tipo','Tipo de actividad',select('tipo',S.data.catalogs.tipo,'Selecciona tipo'))+
+    field('eje','Eje vinculado de la ENE',select('eje',S.data.catalogs.eje,'Selecciona eje'),true)+
+    field('protagonistas','Tipo de protagonista',choices('protagonistas',S.data.catalogs.protagonista),true)+
+    field('descripcion','Descripción',textarea('descripcion'),true)+field('observaciones','Observaciones',textarea('observaciones','',false),true)+'</div>','Guardar en agenda'));
+  if(additional){populateOwners(area);$('area').addEventListener('change',()=>populateOwners($('area').value));$('poaId').addEventListener('change',()=>showPoaContext($('poaId').value));}
+  else{function showPlan(){const p=find('monthly',$('mensualId').value);$('planContext').innerHTML=p?'<strong>'+h(p.codigo)+'</strong> · '+h(p.indicador)+'<br>'+h(p.area)+' · '+h(responsible(p.responsable))+'<br>Apoyo: '+h(ls(p.apoyos).join(', ')||'Sin áreas de apoyo')+' · '+h(p.conocimiento):'';}$('mensualId').addEventListener('change',showPlan);showPlan();}
+  bindForm(d=>api('saveAgenda',{...d,anio:S.year,mes:S.month,semana:S.week,solicitud:req}));
+}
+function detailGrid(rows){return '<div class="detail-grid">'+rows.map(([k,v])=>'<div><strong>'+h(k)+'</strong>'+h(v||'—')+'</div>').join('')+'</div>';}
+function link(url,name){return /^https:\/\/(?:drive|docs)\.google\.com\//.test(url||'')?'<a href="'+h(url)+'" target="_blank" rel="noopener noreferrer">'+h(name)+'</a>':'—';}
+function openDetail(id){
+  const a=find('agenda',id);if(!a)return;const rec=S.data.execution.find(r=>r.agendaId===id),files=S.data.evidence.filter(r=>r.agendaId===id),editable=['Agendada','Ejecutada'].includes(a.estado),owner=owns(a);
+  const evidence=files.length?files.map(e=>'<div class="evidence-row"><div>'+tag(e.tipo)+' '+h(e.nombre)+'<div class="muted">'+h(e.subidoPor)+'</div></div>'+link(e.url,'Abrir')+'</div>').join(''):'<p class="muted">Sin archivos adjuntos.</p>';
+  const reports=rec?.pdfUrl?'<div class="context-box" style="margin-top:12px">'+link(rec.documentoUrl,'Documento editable')+' · '+link(rec.pdfUrl,'Informe PDF')+' · '+link(rec.carpetaUrl,'Carpeta Drive')+'</div>':'';
+  modal(a.titulo,'Detalle de la actividad · '+a.id,'<div class="tags">'+tag(a.codigo,'teal')+tag(a.origen,a.origen==='Adicional'?'amber':'blue')+statusTag(a.estado)+(!owner?tag('Área de apoyo','teal'):'')+'</div>'+
+    detailGrid([['Indicador',a.indicador],['Meta',a.meta],['Actividad POA',a.actividadPOA],['Fecha',dateText(a.fecha)],['Responsable',responsible(a.responsable)],['Área responsable',a.area],['Áreas de apoyo',ls(a.apoyos).join(', ')],['Área de conocimiento',a.conocimiento],['Tipo',a.tipo],['Protagonistas',ls(a.protagonistas).join(', ')],['ENE',a.eje],['Motivo adicional',a.motivoAdicional],['Descripción',a.descripcion],['Observaciones',a.observaciones]])+
+    '<section style="margin-top:22px"><h3>Registro de ejecución</h3>'+(rec?detailGrid([['Fecha real',dateText(rec.fecha)],['Resultados',rec.resultados],['Participaciones',fmt(rec.total)+' · M: '+fmt(rec.mujeres)+' / V: '+fmt(rec.varones)]])+reports:'<p class="muted">Pendiente de registro por el área responsable.</p>')+'</section>'+
+    '<section style="margin-top:22px"><div class="panel-head" style="padding:0 0 9px"><h3>Evidencias, listas y fotos ('+files.length+')</h3>'+(editable&&S.data.driveConfigured?action('+ Adjuntar archivo','upload',id):'')+'</div>'+evidence+(!S.data.driveConfigured?'<p class="muted">Drive pendiente de configuración.</p>':'')+'</section>'+
+    '<div class="form-actions" style="margin-top:18px">'+(owner&&a.estado==='Agendada'&&!files.length?action('Cancelar actividad','cancelAgenda',id,'danger'):'')+(owner&&editable?action(rec?'Actualizar ejecución':'Registrar ejecución','execute',id,''):'')+(owner&&a.estado==='Ejecutada'&&S.data.driveConfigured?action('Generar informe y finalizar','finalize',id,'secondary'):'')+'</div>');
+}
+function openExecution(id){
+  const a=find('agenda',id),r=S.data.execution.find(r=>r.agendaId===id)||{},w=S.data.calendar[Number(a.mes)-1].weeks[Number(a.semana)-1];
+  modal('Registro de ejecución',a.titulo,formWrap('<div class="grid-form">'+
+    field('fecha','Fecha real',input('fecha',r.fecha||a.fecha,'date',true,'min="'+w.start+'" max="'+w.end+'"'))+
+    field('lugar','Lugar',input('lugar',r.lugar||''))+field('horaInicio','Hora de inicio',input('horaInicio',r.horaInicio||'','time'))+field('horaFin','Hora de fin',input('horaFin',r.horaFin||'','time'))+
+    field('objetivo','Objetivo',textarea('objetivo',r.objetivo||''),true)+field('resultados','Resultados',textarea('resultados',r.resultados||''),true)+'</div>'+
+    '<div><h3 class="section-label">Participaciones por categoría</h3><p class="muted">Registra una sola vez a cada participante dentro de la actividad.</p><div class="table-scroll"><table class="count-table"><thead><tr><th>Categoría</th><th>Mujeres</th><th>Varones</th><th>Total</th></tr></thead><tbody>'+roles.map((v,i)=>'<tr><td>'+v+'</td><td>'+input('m'+i,r['m'+i]||0,'number',true,'min="0" max="100000" step="1" aria-label="'+v+' mujeres"')+'</td><td>'+input('v'+i,r['v'+i]||0,'number',true,'min="0" max="100000" step="1" aria-label="'+v+' varones"')+'</td><td class="numeric" id="total'+i+'">0</td></tr>').join('')+'<tr class="count-total"><td>Total</td><td id="totalM">0</td><td id="totalV">0</td><td id="totalAll">0</td></tr></tbody></table></div></div>','Guardar ejecución'));
+  function count(){let m=0,v=0;roles.forEach((_,i)=>{const a=Number($('m'+i).value)||0,b=Number($('v'+i).value)||0;m+=a;v+=b;$('total'+i).textContent=a+b;});$('totalM').textContent=m;$('totalV').textContent=v;$('totalAll').textContent=m+v;}$('modalForm').addEventListener('input',count);count();
+  bindForm(d=>api('saveExecution',{...d,agendaId:id,counts:Object.fromEntries(roles.flatMap((_,i)=>[['m'+i,d['m'+i]],['v'+i,d['v'+i]]]))}));
+}
+function openUpload(id){
+  modal('Adjuntar evidencia','Visible para la coordinación responsable, áreas de apoyo y Gestión de Calidad.',formWrap(field('tipo','Tipo de evidencia',select('tipo',['Foto','Lista','Otro'],'Selecciona tipo'))+field('file','Archivo','<input id="file" name="file" type="file" required accept=".png,.jpg,.jpeg,.pdf,.docx,.xlsx">',true,'JPEG, PNG, PDF, DOCX o XLSX; hasta 4 MB por archivo.'),'Subir archivo'));
+  const req=uuid();bindForm(async d=>{const f=d.file;if(!f?.size||f.size>4*1024*1024)throw new Error('Selecciona un archivo de hasta 4 MB.');const mime=f.type||({pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})[f.name.split('.').at(-1).toLowerCase()];const base64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(f);});await api('uploadEvidence',{agendaId:id,tipo:d.tipo,nombre:f.name,mime,base64,solicitud:req});});
+}
+function openImport(){
+  modal('Importar POA institucional','Copia las columnas A:J de la matriz Excel aprobada, con código, indicador, meta y trimestres.',formWrap(field('area','Área a la que pertenece el POA',select('area',S.data.catalogs.area,'Selecciona área',user().coordinacion))+field('text','Contenido de Excel (pegar tabla)',textarea('text','',true,'rows="8"'),true,'Se admiten celdas combinadas y varias filas por indicador. No pegues datos personales.')+'<div id="importPreview"></div>','Importar actividades','<button type="button" class="btn secondary" id="previewImport">Validar y previsualizar</button>'));
+  let verified='';function current(){return {anio:S.year,area:$('area').value,text:$('text').value};}
+  $('previewImport').addEventListener('click',async()=>{if(S.busy)return;const form=$('modalForm');if(!form.reportValidity())return;setBusy(true);try{const p=current(),result=await api('previewPoaImport',p);$('importPreview').innerHTML=(result.errors.length?alert(result.errors.join('\n'),'error'):alert(result.items.length+' actividades listas para importar.'))+'<div class="table-scroll"><table><thead><tr><th>Indicador</th><th>Actividad</th><th>Meta</th></tr></thead><tbody>'+result.items.map(i=>'<tr><td>'+h(i.codigo)+'</td><td>'+h(i.actividad)+'</td><td>'+h(i.meta)+'</td></tr>').join('')+'</tbody></table></div>';verified=result.errors.length?'':JSON.stringify(p);}catch(e){verified='';err(e);}finally{setBusy(false);}});
+  bindForm(async d=>{const p={...d,anio:S.year};if(verified!==JSON.stringify(current()))throw new Error('Valida y previsualiza la matriz antes de importar.');await api('importPoa',p);});
+}
+function confirmAction(titleText,desc,method,id){modal(titleText,desc,formWrap('<p>Confirma esta operación. El sistema conservará el historial del registro.</p>','Confirmar'));bindForm(()=>api(method,id));}
+function exportCsv(){
+  const ids=new Set(S.data.agenda.filter(a=>matches(a)&&active(a)).map(a=>a.id)),rows=S.data.execution.filter(r=>ids.has(r.agendaId));
+  const keys=['agendaId','anio','mes','semana','fecha','titulo','origen','codigo','indicador','area','responsable','apoyos','conocimiento','tipo','protagonistas','eje','horaInicio','horaFin','lugar','objetivo','resultados',...roles.flatMap((_,i)=>['m'+i,'v'+i]),'mujeres','varones','total','estado','documentoUrl','pdfUrl','carpetaUrl'];
+  const heads=keys.map(k=>/^[mv]\d$/.test(k)?roles[+k[1]]+' '+(k[0]==='m'?'Mujeres':'Varones'):k);
+  const csvCell=v=>{let s=String(v??'');if(/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';};
+  const blob=new Blob(['\uFEFF'+[heads,...rows.map(r=>keys.map(k=>r[k]))].map(row=>row.map(csvCell).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Registro-actividades-'+S.year+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);toast(rows.length+' registros exportados.');
+}
+document.addEventListener('click',e=>{
+  const nav=e.target.closest('[data-view]');if(nav){go(nav.dataset.view);return;}
+  const b=e.target.closest('[data-action]');if(!b||S.busy)return;const id=b.dataset.id,act=b.dataset.action;
+  try{switch(act){
+    case'view':go(id);break;case'refresh':reload(true);break;case'close':closeModal();break;case'selectWeek':S.week=Number(id);render();break;
+    case'newMonth':openMonthly(id);break;case'monthDetail':openMonthDetail(id);break;case'newWeek':openWeekly(id);break;case'additional':openWeekly('',true);break;case'detail':openDetail(id);break;case'execute':openExecution(id);break;case'upload':openUpload(id);break;case'import':openImport();break;case'export':exportCsv();break;
+    case'cancelMonth':confirmAction('Cancelar planificación','La planificación cancelada no aparecerá como opción para nuevas semanas.','cancelMonthly',id);break;
+    case'cancelAgenda':confirmAction('Cancelar actividad','La actividad quedará en el historial como cancelada.','cancelAgenda',id);break;
+    case'finalize':confirmAction('Generar informe y finalizar','Se generarán el documento y PDF en Drive y quedará cerrado el registro. Comprueba que todas las evidencias estén adjuntas.','closeActivity',id);break;
+  }}catch(error){err(error);}
+});
+document.addEventListener('change',e=>{if(!S.data)return;const id=e.target.id;if(id==='filterMonth'){S.month=Number(e.target.value);S.week=1;render();}else if(id==='filterArea'){S.area=e.target.value;render();}else if(id==='filterStatus'){S.status=e.target.value;render();}});
+document.addEventListener('input',e=>{if(e.target.id==='filterSearch'){S.search=e.target.value;const pos=e.target.selectionStart;render();const input=$('filterSearch');input.focus();input.setSelectionRange(pos,pos);}});
+$('year').addEventListener('change',e=>{S.year=Number(e.target.value);S.month=1;S.week=1;reload(true);});
+$('refresh').addEventListener('click',()=>reload(true));$('menu').addEventListener('click',()=>$('sidebar').classList.toggle('open'));$('close').addEventListener('click',closeModal);
+$('overlay').addEventListener('click',e=>{if(e.target===$('overlay'))closeModal();});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal();});
+reload(true);
+</script>
